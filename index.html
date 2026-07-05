@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>고급 QR 코드 스캐너</title>
+  <style>
+    :root {
+      --primary: #4f46e5;
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --text: #f8fafc;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+
+    .container {
+      position: relative;
+      width: 100%;
+      max-width: 480px;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 24px;
+    }
+
+    header {
+      text-align: center;
+      z-index: 10;
+    }
+
+    header h1 {
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.05em;
+      margin-bottom: 4px;
+    }
+
+    header p {
+      color: #94a3b8;
+      font-size: 0.875rem;
+    }
+
+    /* 카메라 프리뷰 및 오버레이 디자인 */
+    .scanner-view {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+      background: #000;
+    }
+
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    /* 스캔 가이드 라인 */
+    .overlay {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 260px;
+      height: 260px;
+      border: 2px solid rgba(255, 255, 255, 0.3);
+      border-radius: 24px;
+      box-shadow: 0 0 0 2000px rgba(15, 23, 42, 0.7);
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    /* 모서리 포인트 */
+    .overlay::before {
+      content: '';
+      position: absolute;
+      inset: -4px;
+      border: 4px solid var(--primary);
+      border-radius: 24px;
+      animation: pulse 2s infinite;
+    }
+
+    /* 하단 레이아웃 및 결과 창 */
+    .footer-ui {
+      z-index: 10;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .result-card {
+      background: rgba(30, 41, 59, 0.85);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      padding: 20px;
+      border-radius: 20px;
+      text-align: center;
+      transform: translateY(100px);
+      opacity: 0;
+      transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .result-card.active {
+      transform: translateY(0);
+      opacity: 1;
+    }
+
+    .result-card h3 {
+      font-size: 0.9rem;
+      color: #38bdf8;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+
+    .result-text {
+      font-size: 1.1rem;
+      word-break: break-all;
+      margin-bottom: 14px;
+      font-weight: 500;
+    }
+
+    .btn {
+      background: var(--primary);
+      color: white;
+      border: none;
+      padding: 12px 24px;
+      border-radius: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      width: 100%;
+      transition: background 0.2s;
+    }
+
+    .btn:hover {
+      background: #4338ca;
+    }
+
+    .error-msg {
+      background: #ef4444;
+      padding: 16px;
+      border-radius: 12px;
+      text-align: center;
+      margin-top: auto;
+      margin-bottom: auto;
+      z-index: 20;
+    }
+
+    @keyframes pulse {
+      0% { opacity: 0.4; }
+      50% { opacity: 1; }
+      100% { opacity: 0.4; }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <header>
+      <h1>QR SCANNER</h1>
+      <p>프레임 안에 QR 코드를 맞춰주세요</p>
+    </header>
+
+    <div class="scanner-view">
+      <video id="webcam" autoplay playsinline></video>
+      <div class="overlay"></div>
+    </div>
+
+    <div class="footer-ui">
+      <div class="result-card" id="resultCard">
+        <h3>인식된 내용</h3>
+        <p class="result-text" id="resultText">이곳에 결과가 표시됩니다.</p>
+        <button class="btn" id="actionBtn" onclick="handleResultAction()">이동하기</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const video = document.getElementById('webcam');
+    const resultCard = document.getElementById('resultCard');
+    const resultText = document.getElementById('resultText');
+    const actionBtn = document.getElementById('actionBtn');
+    
+    let barcodeDetector;
+    let isScanning = true;
+    let currentResult = '';
+
+    // 1. 초기화 및 지원 여부 검사
+    async function initScanner() {
+      if (!('BarcodeDetector' in window)) {
+        showError('이 브라우저는 내장 Barcode Detector API를 지원하지 않습니다.<br>Chrome 또는 Chromium 기반 브라우저를 이용해주세요.');
+        return;
+      }
+
+      // QR 코드 전용 스캐너 객체 생성
+      barcodeDetector = new BarcodeDetector({ formats: ['qr_code'] });
+
+      try {
+        // 후면 카메라 우선 요청
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false
+        });
+        video.srcObject = stream;
+        
+        // 비디오 재생 시작 후 루프 작동
+        video.addEventListener('play', () => {
+          requestAnimationFrame(scanLoop);
+        });
+      } catch (err) {
+        showError('카메라 권한을 거부당했거나 카메라가 없습니다.');
+      }
+    }
+
+    // 2. 실시간 반복 탐지 루프 (성능을 위해 requestAnimationFrame 사용)
+    async function scanLoop() {
+      if (!isScanning) return;
+
+      if (video.readyState === video.HAVE_ENOUGH_DATA) {
+        try {
+          const barcodes = await barcodeDetector.detect(video);
+          
+          if (barcodes.length > 0) {
+            // 첫 번째로 감지된 QR 코드 처리
+            onQRDetected(barcodes[0].rawValue);
+          }
+        } catch (err) {
+          console.error('인식 중 에러:', err);
+        }
+      }
+      
+      // 다음 프레임 예약
+      requestAnimationFrame(scanLoop);
+    }
+
+    // 3. QR 코드가 성공적으로 인식되었을 때의 UI 처리
+    function onQRDetected(value) {
+      isScanning = false; // 연속 인식을 막기 위해 일시정지
+      currentResult = value;
+      
+      resultText.textContent = value;
+      
+      // 결과값이 URL인지 확인하여 버튼 텍스트 변경
+      if (value.startsWith('http://') || value.startsWith('https://')) {
+        actionBtn.textContent = '링크 접속하기';
+      } else {
+        actionBtn.textContent = '텍스트 복사하기';
+      }
+      
+      // 카드 애니메이션 활성화
+      resultCard.classList.add('active');
+      
+      // 햅틱 반응 시뮬레이션 (지원 기기만)
+      if (navigator.vibrate) navigator.vibrate(100);
+    }
+
+    // 4. 결과 버튼 액션 처리
+    function handleResultAction() {
+      if (currentResult.startsWith('http://') || currentResult.startsWith('https://')) {
+        window.open(currentResult, '_blank');
+      } else {
+        navigator.clipboard.writeText(currentResult);
+        alert('클립보드에 복사되었습니다!');
+      }
+      
+      // 재스캔 준비
+      resetScanner();
+    }
+
+    // 스캐너 초기화 (다시 스캔)
+    function resetScanner() {
+      resultCard.classList.remove('active');
+      currentResult = '';
+      isScanning = true;
+      requestAnimationFrame(scanLoop);
+    }
+
+    // 에러 UI 표시
+    function showError(message) {
+      const errDiv = document.createElement('div');
+      errDiv.className = 'error-msg';
+      errDiv.innerHTML = message;
+      document.querySelector('.container').appendChild(errDiv);
+      document.querySelector('.scanner-view').style.display = 'none';
+    }
+
+    // 실행
+    window.addEventListener('DOMContentLoaded', initScanner);
+  </script>
+</body>
+</html>
